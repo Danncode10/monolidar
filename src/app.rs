@@ -7,12 +7,12 @@ use crate::camera::Camera;
 use crate::cli::{LidarOptions, Options};
 use crate::colormap::Lut;
 use crate::compose::{crop, vstack};
-use crate::depth::normalize;
 use crate::estimator::{DepthSource, Estimator};
 use crate::ground;
 use crate::lidar::{Scan, scan};
 use crate::model::DepthModel;
 use crate::overlay;
+use crate::smooth::RangeSmoother;
 use crate::video::{Reader, Writer};
 use crate::{Frame, Result, imageio};
 
@@ -43,7 +43,14 @@ pub fn prepare_input(frame: Frame, opts: &Options) -> Result<Frame> {
 
 pub fn run_image(source: &mut dyn DepthSource, opts: &Options) -> Result<Report> {
     let frame = prepare_input(imageio::load(&opts.input)?, opts)?;
-    let (painted, _) = render_frame(source, &frame, &Lut::new(opts.palette), opts.lidar)?;
+    let mut smoother = RangeSmoother::new(1.0);
+    let (painted, _) = render_frame(
+        source,
+        &frame,
+        &Lut::new(opts.palette),
+        opts.lidar,
+        &mut smoother,
+    )?;
     let output = opts
         .output
         .clone()
@@ -69,8 +76,9 @@ pub fn render_frame(
     frame: &Frame,
     lut: &Lut,
     lidar: Option<LidarOptions>,
+    smoother: &mut RangeSmoother,
 ) -> Result<(Frame, Option<Scan>)> {
-    let depth = normalize(&source.estimate(frame)?);
+    let depth = smoother.normalize(&source.estimate(frame)?);
     let mut painted = lut.apply(&depth);
     let Some(l) = lidar else {
         return Ok((painted, None));
@@ -106,6 +114,7 @@ pub fn run_video(
         .clone()
         .unwrap_or_else(|| default_output(&opts.input, "mp4"));
     let lut = Lut::new(opts.palette);
+    let mut smoother = RangeSmoother::new(opts.smooth);
     let mut writer: Option<Writer> = None;
     let (mut index, mut written) = (0usize, 0usize);
     while let Some(frame) = reader.next_frame()? {
@@ -117,7 +126,7 @@ pub fn run_video(
             break;
         }
         let frame = prepare_input(frame, opts)?;
-        let (rendered, _) = render_frame(source, &frame, &lut, opts.lidar)?;
+        let (rendered, _) = render_frame(source, &frame, &lut, opts.lidar, &mut smoother)?;
         let out = if opts.lidar.is_some() {
             rendered
         } else {
@@ -192,6 +201,7 @@ mod tests {
             crop: None,
             max_frames: None,
             every: 1,
+            smooth: 1.0,
             lidar: None,
         };
         let report = run_image(&mut Ramp, &opts).unwrap();
@@ -212,7 +222,14 @@ mod tests {
     #[test]
     fn render_frame_without_lidar_is_just_depth() {
         let f = Frame::new(4, 3);
-        let (out, scan) = render_frame(&mut Ramp, &f, &Lut::new(Palette::Gray), None).unwrap();
+        let (out, scan) = render_frame(
+            &mut Ramp,
+            &f,
+            &Lut::new(Palette::Gray),
+            None,
+            &mut RangeSmoother::new(1.0),
+        )
+        .unwrap();
         assert_eq!((out.width, out.height), (4, 3));
         assert_eq!(out.get(0, 2), [255, 255, 255]);
         assert!(scan.is_none());
@@ -226,6 +243,7 @@ mod tests {
             &f,
             &Lut::new(Palette::Inferno),
             Some(LidarOptions::default()),
+            &mut RangeSmoother::new(1.0),
         )
         .unwrap();
         assert_eq!(out.width, 64);
@@ -259,6 +277,7 @@ mod tests {
             crop: None,
             max_frames: Some(3),
             every: 2,
+            smooth: 0.2,
             lidar: None,
         };
         let mut seen = 0;
@@ -281,6 +300,7 @@ mod tests {
             crop: crate::compose::Rect::parse("1,1,2,2"),
             max_frames: None,
             every: 1,
+            smooth: 1.0,
             lidar: None,
         };
         let f = prepare_input(Frame::new(4, 4), &opts).unwrap();

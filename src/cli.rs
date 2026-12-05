@@ -27,6 +27,7 @@ OPTIONS:
         --crop <X,Y,W,H>    Only use this part of the input (e.g. to cut away borders)
         --max-frames <N>    Video: stop after N output frames (default: all)
         --every <N>         Video: use every Nth frame (default: 1)
+        --smooth <A>        Video: depth range smoothing, 1 = off, 0.05 = heavy (default: 0.2)
 
 VIRTUAL LIDAR:
         --no-lidar          Only output depth (no scan, profile or bird's-eye view)
@@ -50,6 +51,7 @@ pub struct Options {
     pub crop: Option<Rect>,
     pub max_frames: Option<usize>,
     pub every: usize,
+    pub smooth: f32,
     /// `None` when `--no-lidar` is given.
     pub lidar: Option<LidarOptions>,
 }
@@ -118,6 +120,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command> {
         crop: None,
         max_frames: None,
         every: 1,
+        smooth: 0.2,
         lidar: Some(LidarOptions::default()),
     };
     let mut lidar = LidarOptions::default();
@@ -132,6 +135,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command> {
             "--threads" => opts.threads = number(&value(&mut args, &arg)?, &arg)?,
             "--max-frames" => opts.max_frames = Some(number(&value(&mut args, &arg)?, &arg)?),
             "--every" => opts.every = number(&value(&mut args, &arg)?, &arg)?.max(1),
+            "--smooth" => opts.smooth = fraction(&value(&mut args, &arg)?, &arg, 0.01, 1.0)?,
             "--no-lidar" => no_lidar = true,
             "--scan-row" => lidar.scan.row = fraction(&value(&mut args, &arg)?, &arg, 0.0, 1.0)?,
             "--beams" => lidar.scan.beams = number(&value(&mut args, &arg)?, &arg)?.max(1),
@@ -211,6 +215,8 @@ mod tests {
         let o = opts(&["a.mp4", "--max-frames", "90", "--every", "0"]);
         assert_eq!(o.max_frames, Some(90));
         assert_eq!(o.every, 1);
+        assert_eq!(opts(&["a.mp4", "--smooth", "0.5"]).smooth, 0.5);
+        assert!(matches!(run(&["a", "--smooth", "0"]), Err(Error::Usage(_))));
     }
 
     #[test]
