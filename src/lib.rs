@@ -25,6 +25,7 @@ pub mod resize;
 pub mod scanlog;
 pub mod smooth;
 pub mod video;
+pub mod webcam;
 
 pub use error::{Error, Result};
 pub use frame::{Frame, Map};
