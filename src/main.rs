@@ -1,3 +1,38 @@
 //! monolidar: entry point. Parses arguments and runs the requested pipeline.
 
-fn main() {}
+#![allow(clippy::print_stdout, clippy::print_stderr)] // the terminal is this file's job
+
+use std::process::ExitCode;
+
+use monolidar::app;
+use monolidar::cli::{self, Command};
+
+fn main() -> ExitCode {
+    let command = match cli::parse(std::env::args().skip(1)) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    match command {
+        Command::Help => {
+            print!("{}", cli::HELP);
+            ExitCode::SUCCESS
+        }
+        Command::Run(opts) => match app::run(&opts) {
+            Ok(report) => {
+                println!(
+                    "done: {} frame(s) -> {}",
+                    report.frames,
+                    report.output.display()
+                );
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
+    }
+}
