@@ -23,6 +23,8 @@ OPTIONS:
         --palette <NAME>    inferno | gray (default: inferno)
         --threads <N>       ONNX Runtime threads, 0 = auto (default: 0)
         --crop <X,Y,W,H>    Only use this part of the input (e.g. to cut away borders)
+        --max-frames <N>    Video: stop after N output frames (default: all)
+        --every <N>         Video: use every Nth frame (default: 1)
     -h, --help              Show this help
 ";
 
@@ -36,6 +38,8 @@ pub struct Options {
     pub palette: Palette,
     pub threads: usize,
     pub crop: Option<Rect>,
+    pub max_frames: Option<usize>,
+    pub every: usize,
 }
 
 /// What `main` should do.
@@ -75,6 +79,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command> {
         palette: Palette::Inferno,
         threads: 0,
         crop: None,
+        max_frames: None,
+        every: 1,
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -84,6 +90,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command> {
             "--size" => opts.size = number(&value(&mut args, &arg)?, &arg)?,
             "--palette" => opts.palette = palette(&value(&mut args, &arg)?)?,
             "--threads" => opts.threads = number(&value(&mut args, &arg)?, &arg)?,
+            "--max-frames" => opts.max_frames = Some(number(&value(&mut args, &arg)?, &arg)?),
+            "--every" => opts.every = number(&value(&mut args, &arg)?, &arg)?.max(1),
             "--crop" => {
                 let text = value(&mut args, &arg)?;
                 let rect = Rect::parse(&text).ok_or_else(|| {
@@ -135,6 +143,13 @@ mod tests {
         assert_eq!(o.output, Some(PathBuf::from("b.png")));
         assert_eq!(o.size, 252);
         assert_eq!(o.palette, Palette::Gray);
+    }
+
+    #[test]
+    fn video_limits_are_parsed() {
+        let o = opts(&["a.mp4", "--max-frames", "90", "--every", "0"]);
+        assert_eq!(o.max_frames, Some(90));
+        assert_eq!(o.every, 1);
     }
 
     #[test]

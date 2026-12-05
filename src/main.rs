@@ -20,8 +20,13 @@ fn main() -> ExitCode {
             print!("{}", cli::HELP);
             ExitCode::SUCCESS
         }
-        Command::Run(opts) => match app::run(&opts) {
+        Command::Run(opts) => match app::run(&opts, &mut |n| {
+            if n % 10 == 0 {
+                eprint!("\r{n} frames");
+            }
+        }) {
             Ok(report) => {
+                eprint!("\r");
                 println!(
                     "done: {} frame(s) -> {}",
                     report.frames,
