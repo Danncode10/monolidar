@@ -230,7 +230,8 @@ pub fn run(source: Box<dyn DepthSource + Send>, opts: &LiveOptions) -> Result<()
         WindowOptions::default(),
     )
     .map_err(|e| crate::Error::Video(format!("could not open a window: {e}")))?;
-    window.set_target_fps(60);
+    // The camera gives ~30 fps; drawing faster only takes CPU away from the depth model.
+    window.set_target_fps(30);
 
     let mut panels: Option<DepthPanels> = None;
     let mut latest_raw: Option<Map> = None;
@@ -240,6 +241,7 @@ pub fn run(source: Box<dyn DepthSource + Send>, opts: &LiveOptions) -> Result<()
     let mut buffer = Vec::new();
     let mut shots = 0;
     let mut error: Option<String> = None;
+    let mut drawn_frame = u64::MAX;
     let started = Instant::now();
 
     while window.is_open() && !window.is_key_down(Key::Escape) && !window.is_key_down(Key::Q) {
@@ -308,6 +310,14 @@ pub fn run(source: Box<dyn DepthSource + Send>, opts: &LiveOptions) -> Result<()
                 (w * 2, h * 3 / 4),
             ));
         }
+
+        // Nothing new to show: keep the window responsive without redrawing.
+        let seen = webcam.frames_seen();
+        if seen == drawn_frame && !rebuild {
+            window.update();
+            continue;
+        }
+        drawn_frame = seen;
 
         let center = latest_raw
             .as_ref()
