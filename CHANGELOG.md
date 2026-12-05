@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `monolidar live`: webcam window with live depth, LiDAR view and crosshair distance;
+  press C to calibrate to metres from one known distance.
 - Phone videos recorded in portrait are read upright (the rotation tag is respected).
 - `--width` shrinks large frames before processing.
 - Demo media now comes from our own phone clip.

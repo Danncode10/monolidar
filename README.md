@@ -52,6 +52,27 @@ cargo build --release
 ./target/release/monolidar photo.jpg               # -> out/photo_depth.png
 ```
 
+## Live camera
+
+```sh
+monolidar live
+```
+
+Opens your webcam in a window: the camera with a crosshair and the distance to whatever it
+points at, the depth map, and the bird's-eye LiDAR view, all updating live. Depth runs on its
+own thread on the newest frame, so the picture stays smooth while depth updates about 5-6
+times a second on an 8 GB MacBook Air (`--size 196`).
+
+| Key | Does |
+|---|---|
+| C | Calibrate: aim the crosshair at something exactly 1 m away (or `--calib-m`), press C. Distances then show in approximate metres. |
+| Up / Down | Move the scan line |
+| S | Save a screenshot to `out/` |
+| Q / Esc | Quit |
+
+On macOS the first run asks for camera access for your terminal. Other cameras:
+`--camera 1` (an iPhone via Continuity Camera shows up as one).
+
 ### Options
 
 ```
