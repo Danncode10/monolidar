@@ -98,11 +98,18 @@ impl Reader {
         })
     }
 
+    fn frame_bytes(&self) -> usize {
+        self.info.width * self.info.height * 3
+    }
+
     /// The next frame, or `None` at the end of the video.
     pub fn next_frame(&mut self) -> Result<Option<Frame>> {
         match self.stdout.read_exact(&mut self.buf) {
             Ok(()) => {
-                Frame::from_raw(self.info.width, self.info.height, self.buf.clone()).map(Some)
+                // Hand the filled buffer to the frame and start a fresh one: no per-frame copy.
+                let fresh = vec![0; self.frame_bytes()];
+                let data = std::mem::replace(&mut self.buf, fresh);
+                Frame::from_raw(self.info.width, self.info.height, data).map(Some)
             }
             Err(e) if e.kind() == ErrorKind::UnexpectedEof => Ok(None),
             Err(e) => Err(Error::Video(format!("reading frames failed: {e}"))),
