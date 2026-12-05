@@ -2,6 +2,7 @@
 
 pub mod error;
 pub mod frame;
+pub mod preprocess;
 pub mod resize;
 
 pub use error::{Error, Result};
