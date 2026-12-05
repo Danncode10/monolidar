@@ -14,6 +14,7 @@ monolidar: virtual LiDAR from a single camera
 
 USAGE:
     monolidar <INPUT> [OPTIONS]
+    monolidar live [LIVE OPTIONS]      open the webcam and show distances in real time
 
 INPUT is an image (.png/.jpg) or a video (anything ffmpeg reads).
 
@@ -41,6 +42,14 @@ VIRTUAL LIDAR:
         --cloud-step <N>    Use every Nth pixel for the cloud (default: 2)
 
     -h, --help              Show this help
+
+LIVE OPTIONS:
+        --camera <ID>       Camera index (macOS/Linux) or name (Windows) (default: 0)
+        --size <N>          Model input short side (default: 196, ~10 depth updates/s)
+        --calib-m <M>       Distance in metres of what you aim at when pressing C (default: 1)
+        --fov <DEG>         Camera horizontal field of view (default: 70)
+        --snapshot <SECS>   Save out/live_snapshot.png after SECS seconds and quit
+    -m, --model <PATH>      ONNX model
 ";
 
 /// Everything the user asked for.
@@ -80,11 +89,56 @@ impl Default for LidarOptions {
     }
 }
 
+/// Settings for `monolidar live`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveCommand {
+    pub live: crate::live::LiveOptions,
+    pub model: PathBuf,
+    pub size: usize,
+    pub threads: usize,
+}
+
+/// Live mode's default model input: about 100 ms per frame on a laptop CPU.
+pub const LIVE_SHORT_SIDE: usize = 196;
+
 /// What `main` should do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Help,
     Run(Box<Options>),
+    Live(Box<LiveCommand>),
+}
+
+/// Parses the arguments after `live`.
+fn parse_live(mut args: impl Iterator<Item = String>) -> Result<Command> {
+    let mut cmd = LiveCommand {
+        live: crate::live::LiveOptions::default(),
+        model: PathBuf::from(DEFAULT_MODEL),
+        size: LIVE_SHORT_SIDE,
+        threads: 0,
+    };
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--camera" => cmd.live.webcam.device = value(&mut args, &arg)?,
+            "--size" => cmd.size = number(&value(&mut args, &arg)?, &arg)?,
+            "--calib-m" => {
+                cmd.live.calib_metres = fraction(&value(&mut args, &arg)?, &arg, 0.05, 100.0)?
+            }
+            "--fov" => cmd.live.hfov = fraction(&value(&mut args, &arg)?, &arg, 10.0, 170.0)?,
+            "--threads" => cmd.threads = number(&value(&mut args, &arg)?, &arg)?,
+            "--snapshot" => {
+                cmd.live.snapshot_after =
+                    Some(fraction(&value(&mut args, &arg)?, &arg, 0.0, 3600.0)?);
+            }
+            "-m" | "--model" => cmd.model = value(&mut args, &arg)?.into(),
+            other => return Err(Error::Usage(format!("unknown live option `{other}`"))),
+        }
+    }
+    if cmd.size < crate::preprocess::PATCH {
+        return Err(Error::Usage("--size must be at least 14".into()));
+    }
+    Ok(Command::Live(Box::new(cmd)))
 }
 
 fn value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String> {
@@ -116,7 +170,11 @@ fn palette(text: &str) -> Result<Palette> {
 
 /// Parses arguments, not counting the program name.
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command> {
-    let mut args = args.into_iter();
+    let mut args = args.into_iter().peekable();
+    if args.peek().is_some_and(|a| a == "live") {
+        args.next();
+        return parse_live(args);
+    }
     let mut input = None;
     let mut opts = Options {
         input: PathBuf::new(),
@@ -203,7 +261,7 @@ mod tests {
     fn opts(args: &[&str]) -> Options {
         match run(args).unwrap() {
             Command::Run(o) => *o,
-            Command::Help => panic!("expected run"),
+            _ => panic!("expected run"),
         }
     }
 
@@ -277,6 +335,27 @@ mod tests {
         let o = opts(&["a.mp4", "--crop", "0,130,720,405"]);
         assert_eq!(o.crop.map(|r| (r.y, r.height)), Some((130, 405)));
         assert!(matches!(run(&["a", "--crop", "1,2"]), Err(Error::Usage(_))));
+    }
+
+    #[test]
+    fn live_subcommand_is_parsed() {
+        match run(&["live", "--camera", "1", "--calib-m", "0.5", "--size", "252"]).unwrap() {
+            Command::Live(c) => {
+                assert_eq!(c.live.webcam.device, "1");
+                assert_eq!(c.live.calib_metres, 0.5);
+                assert_eq!(c.size, 252);
+            }
+            other => panic!("expected live, got {other:?}"),
+        }
+        match run(&["live"]).unwrap() {
+            Command::Live(c) => assert_eq!(c.size, LIVE_SHORT_SIDE),
+            other => panic!("expected live, got {other:?}"),
+        }
+        assert!(matches!(run(&["live", "--nope"]), Err(Error::Usage(_))));
+        assert!(matches!(
+            run(&["live", "--calib-m", "0"]),
+            Err(Error::Usage(_))
+        ));
     }
 
     #[test]

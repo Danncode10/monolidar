@@ -17,6 +17,7 @@ pub mod frame;
 pub mod ground;
 pub mod imageio;
 pub mod lidar;
+pub mod live;
 pub mod model;
 pub mod obstacle;
 pub mod overlay;
