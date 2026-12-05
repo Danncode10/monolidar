@@ -4,6 +4,7 @@
 
 use crate::Map;
 use crate::camera::Camera;
+use crate::ground::Ground;
 
 /// Turns normalized disparity (0 = farthest, 1 = closest) into relative forward depth.
 /// Disparity is inverse depth, so z = 1 / (d + 1/max_range): d=1 gives ~1, d=0 gives max_range.
@@ -23,6 +24,9 @@ pub struct ScanConfig {
     pub beams: usize,
     /// Far limit in relative units.
     pub max_range: f32,
+    /// A pixel counts as ground when its disparity is within this fraction of the ground
+    /// model's value for its row.
+    pub ground_margin: f32,
 }
 
 impl Default for ScanConfig {
@@ -32,6 +36,7 @@ impl Default for ScanConfig {
             band: 9,
             beams: 181,
             max_range: 12.0,
+            ground_margin: 0.12,
         }
     }
 }
@@ -73,8 +78,9 @@ pub fn scan_row(cfg: &ScanConfig, height: usize) -> usize {
 }
 
 /// Sweeps the band of a normalized disparity map. In each column the closest value in the
-/// band wins, like the first return of a laser.
-pub fn scan(norm: &Map, cam: &Camera, cfg: &ScanConfig) -> Scan {
+/// band wins, like the first return of a laser. With a ground model, pixels that look like
+/// ground are skipped, so the road isn't reported as an obstacle.
+pub fn scan(norm: &Map, cam: &Camera, cfg: &ScanConfig, ground: Option<&Ground>) -> Scan {
     let row = scan_row(cfg, norm.height);
     let half = cfg.band / 2;
     let (top, bottom) = (row.saturating_sub(half), (row + half).min(norm.height - 1));
@@ -87,7 +93,11 @@ pub fn scan(norm: &Map, cam: &Camera, cfg: &ScanConfig) -> Scan {
                 i * (norm.width - 1) / (beams - 1)
             };
             let closest = (top..=bottom)
-                .map(|y| norm.get(column, y))
+                .map(|y| (y, norm.get(column, y)))
+                .filter(|&(y, d)| {
+                    ground.is_none_or(|g| d > g.disparity_at(y) * (1.0 + cfg.ground_margin))
+                })
+                .map(|(_, d)| d)
                 .fold(0.0f32, f32::max);
             let z = disparity_to_depth(closest, cfg.max_range);
             let azimuth = cam.azimuth(column as f32 + 0.5);
@@ -139,11 +149,44 @@ mod tests {
             band: 3,
             beams: 20,
             max_range: 20.0,
+            ground_margin: 0.1,
         };
-        let s = scan(&m, &cam, &cfg);
+        let s = scan(&m, &cam, &cfg, None);
         assert_eq!(s.beams.len(), 20);
         assert!(s.beams[10].range < 2.0);
         assert!(s.beams[0].range > 19.0);
+    }
+
+    #[test]
+    fn ground_pixels_are_skipped() {
+        // Road everywhere at the scan row, plus one car column that is closer than the road.
+        let (w, h) = (10, 10);
+        let g = Ground {
+            slope: 0.1,
+            offset: -0.2,
+        };
+        let mut m = Map::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                m.data[y * w + x] = g.disparity_at(y).max(0.0);
+            }
+        }
+        for y in 0..h {
+            m.data[y * w + 5] = 0.95;
+        }
+        let cam = Camera::from_hfov(w, h, 90.0);
+        let cfg = ScanConfig {
+            row: 0.6,
+            band: 3,
+            beams: 10,
+            ..ScanConfig::default()
+        };
+        let s = scan(&m, &cam, &cfg, Some(&g));
+        assert!(s.beams[5].is_return(cfg.max_range));
+        assert!(!s.beams[0].is_return(cfg.max_range));
+        // Without the ground model the road is a wall of returns.
+        let s = scan(&m, &cam, &cfg, None);
+        assert!(s.beams[0].is_return(cfg.max_range));
     }
 
     #[test]
@@ -168,7 +211,7 @@ mod tests {
     fn beams_sweep_left_to_right() {
         let m = Map::new(50, 10);
         let cam = Camera::from_hfov(50, 10, 80.0);
-        let s = scan(&m, &cam, &ScanConfig::default());
+        let s = scan(&m, &cam, &ScanConfig::default(), None);
         assert_eq!(s.beams.len(), 50); // capped at image width
         assert!(s.beams.first().unwrap().azimuth < 0.0);
         assert!(s.beams.last().unwrap().azimuth > 0.0);

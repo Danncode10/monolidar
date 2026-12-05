@@ -9,6 +9,7 @@ use crate::colormap::Lut;
 use crate::compose::{crop, vstack};
 use crate::depth::normalize;
 use crate::estimator::{DepthSource, Estimator};
+use crate::ground;
 use crate::lidar::{Scan, scan};
 use crate::model::DepthModel;
 use crate::overlay;
@@ -75,7 +76,9 @@ pub fn render_frame(
         return Ok((painted, None));
     };
     let cam = Camera::from_hfov(frame.width, frame.height, l.hfov);
-    let sweep = scan(&depth, &cam, &l.scan);
+    // Fit the ground below the scan row, where the road dominates.
+    let ground = ground::estimate(&depth, l.scan.row);
+    let sweep = scan(&depth, &cam, &l.scan, ground.as_ref());
     let mut camera = frame.clone();
     overlay::scan_line(&mut camera, &sweep);
     overlay::scan_line(&mut painted, &sweep);

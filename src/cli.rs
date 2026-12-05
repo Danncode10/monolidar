@@ -74,7 +74,7 @@ impl Default for LidarOptions {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Help,
-    Run(Options),
+    Run(Box<Options>),
 }
 
 fn value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String> {
@@ -158,7 +158,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command> {
     }
     opts.lidar = (!no_lidar).then_some(lidar);
     opts.input = input.ok_or_else(|| Error::Usage("no input file given".into()))?;
-    Ok(Command::Run(opts))
+    Ok(Command::Run(Box::new(opts)))
 }
 
 #[cfg(test)]
@@ -171,7 +171,7 @@ mod tests {
 
     fn opts(args: &[&str]) -> Options {
         match run(args).unwrap() {
-            Command::Run(o) => o,
+            Command::Run(o) => *o,
             Command::Help => panic!("expected run"),
         }
     }
