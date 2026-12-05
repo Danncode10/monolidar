@@ -32,6 +32,9 @@ fn main() -> ExitCode {
                     report.frames,
                     report.output.display()
                 );
+                for extra in &report.extras {
+                    println!("      also wrote {}", extra.display());
+                }
                 ExitCode::SUCCESS
             }
             Err(e) => {

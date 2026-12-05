@@ -12,15 +12,19 @@ use crate::ground;
 use crate::lidar::{Scan, scan};
 use crate::model::DepthModel;
 use crate::overlay;
+use crate::scanlog::ScanLog;
 use crate::smooth::RangeSmoother;
 use crate::video::{Reader, Writer};
 use crate::{Frame, Result, imageio};
+use crate::{Map, cloud};
 
 /// What a run produced, for the summary printed by `main`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Report {
     pub output: PathBuf,
     pub frames: usize,
+    /// Extra files written (scan CSV, point cloud).
+    pub extras: Vec<PathBuf>,
 }
 
 /// Default output path: `out/<stem>_depth.<ext>`.
@@ -44,19 +48,32 @@ pub fn prepare_input(frame: Frame, opts: &Options) -> Result<Frame> {
 pub fn run_image(source: &mut dyn DepthSource, opts: &Options) -> Result<Report> {
     let frame = prepare_input(imageio::load(&opts.input)?, opts)?;
     let mut smoother = RangeSmoother::new(1.0);
-    let (painted, _) = render_frame(
+    let r = render_frame(
         source,
         &frame,
         &Lut::new(opts.palette),
         opts.lidar,
         &mut smoother,
     )?;
+    let mut extras = Vec::new();
+    save_cloud(opts, &frame, &r.depth, &mut extras)?;
+    if let (Some(path), Some(scan), Some(l)) = (&opts.scan_csv, &r.scan, opts.lidar) {
+        let mut log = ScanLog::create(path, l.scan.max_range)?;
+        log.write(0, scan)?;
+        log.finish()?;
+        extras.push(path.clone());
+    }
+    let painted = r.frame;
     let output = opts
         .output
         .clone()
         .unwrap_or_else(|| default_output(&opts.input, "png"));
     imageio::save(&painted, &output)?;
-    Ok(Report { output, frames: 1 })
+    Ok(Report {
+        output,
+        frames: 1,
+        extras,
+    })
 }
 
 /// True for file types we treat as still images.
@@ -68,6 +85,26 @@ pub fn is_image(path: &Path) -> bool {
     matches!(ext.as_str(), "png" | "jpg" | "jpeg")
 }
 
+/// Everything produced for one frame.
+#[derive(Debug, Clone)]
+pub struct Rendered {
+    pub frame: Frame,
+    pub depth: Map,
+    pub scan: Option<Scan>,
+}
+
+/// Writes the point cloud for one frame if `--cloud` was given.
+fn save_cloud(opts: &Options, input: &Frame, depth: &Map, extras: &mut Vec<PathBuf>) -> Result<()> {
+    let (Some(path), Some(l)) = (&opts.cloud, opts.lidar) else {
+        return Ok(());
+    };
+    let cam = Camera::from_hfov(input.width, input.height, l.hfov);
+    let points = cloud::build(depth, input, &cam, l.scan.max_range, opts.cloud_step);
+    cloud::save(&points, path)?;
+    extras.push(path.clone());
+    Ok(())
+}
+
 /// One frame turned into the output layout. Without LiDAR: just the depth map for images,
 /// camera over depth for videos is handled by the caller. With LiDAR: camera and depth with
 /// the scan line, the range profile, and the bird's-eye view, stacked top to bottom.
@@ -77,11 +114,15 @@ pub fn render_frame(
     lut: &Lut,
     lidar: Option<LidarOptions>,
     smoother: &mut RangeSmoother,
-) -> Result<(Frame, Option<Scan>)> {
+) -> Result<Rendered> {
     let depth = smoother.normalize(&source.estimate(frame)?);
     let mut painted = lut.apply(&depth);
     let Some(l) = lidar else {
-        return Ok((painted, None));
+        return Ok(Rendered {
+            frame: painted,
+            depth,
+            scan: None,
+        });
     };
     let cam = Camera::from_hfov(frame.width, frame.height, l.hfov);
     // Fit the ground below the scan row, where the road dominates.
@@ -94,10 +135,11 @@ pub fn render_frame(
     let profile = overlay::range_profile(&sweep, w, (w / 8).max(8), l.scan.max_range, lut);
     let view = View::fit(&sweep, w, (w / 2).max(16), l.scan.max_range);
     let top_down = bev::render(&sweep, &view, lut);
-    Ok((
-        vstack(&[&camera, &painted, &profile, &top_down]),
-        Some(sweep),
-    ))
+    Ok(Rendered {
+        frame: vstack(&[&camera, &painted, &profile, &top_down]),
+        depth,
+        scan: Some(sweep),
+    })
 }
 
 /// Depth for every (or every Nth) frame of a video, written as a stacked MP4.
@@ -115,6 +157,11 @@ pub fn run_video(
         .unwrap_or_else(|| default_output(&opts.input, "mp4"));
     let lut = Lut::new(opts.palette);
     let mut smoother = RangeSmoother::new(opts.smooth);
+    let mut log = match (&opts.scan_csv, opts.lidar) {
+        (Some(path), Some(l)) => Some(ScanLog::create(path, l.scan.max_range)?),
+        _ => None,
+    };
+    let mut extras = Vec::new();
     let mut writer: Option<Writer> = None;
     let (mut index, mut written) = (0usize, 0usize);
     while let Some(frame) = reader.next_frame()? {
@@ -126,11 +173,17 @@ pub fn run_video(
             break;
         }
         let frame = prepare_input(frame, opts)?;
-        let (rendered, _) = render_frame(source, &frame, &lut, opts.lidar, &mut smoother)?;
+        let r = render_frame(source, &frame, &lut, opts.lidar, &mut smoother)?;
+        if written == 0 {
+            save_cloud(opts, &frame, &r.depth, &mut extras)?;
+        }
+        if let (Some(log), Some(scan)) = (log.as_mut(), &r.scan) {
+            log.write(written, scan)?;
+        }
         let out = if opts.lidar.is_some() {
-            rendered
+            r.frame
         } else {
-            vstack(&[&frame, &rendered])
+            vstack(&[&frame, &r.frame])
         };
         let w = match writer.as_mut() {
             Some(w) => w,
@@ -144,9 +197,14 @@ pub fn run_video(
         Some(w) => w.finish()?,
         None => return Err(crate::Error::Video("the video has no frames".into())),
     }
+    if let Some(log) = log {
+        log.finish()?;
+        extras.extend(opts.scan_csv.clone());
+    }
     Ok(Report {
         output,
         frames: written,
+        extras,
     })
 }
 
@@ -202,6 +260,9 @@ mod tests {
             max_frames: None,
             every: 1,
             smooth: 1.0,
+            scan_csv: None,
+            cloud: None,
+            cloud_step: 2,
             lidar: None,
         };
         let report = run_image(&mut Ramp, &opts).unwrap();
@@ -222,7 +283,7 @@ mod tests {
     #[test]
     fn render_frame_without_lidar_is_just_depth() {
         let f = Frame::new(4, 3);
-        let (out, scan) = render_frame(
+        let r = render_frame(
             &mut Ramp,
             &f,
             &Lut::new(Palette::Gray),
@@ -230,15 +291,15 @@ mod tests {
             &mut RangeSmoother::new(1.0),
         )
         .unwrap();
-        assert_eq!((out.width, out.height), (4, 3));
-        assert_eq!(out.get(0, 2), [255, 255, 255]);
-        assert!(scan.is_none());
+        assert_eq!((r.frame.width, r.frame.height), (4, 3));
+        assert_eq!(r.frame.get(0, 2), [255, 255, 255]);
+        assert!(r.scan.is_none());
     }
 
     #[test]
     fn render_frame_with_lidar_stacks_all_panels() {
         let f = Frame::new(64, 40);
-        let (out, scan) = render_frame(
+        let r = render_frame(
             &mut Ramp,
             &f,
             &Lut::new(Palette::Inferno),
@@ -246,9 +307,9 @@ mod tests {
             &mut RangeSmoother::new(1.0),
         )
         .unwrap();
-        assert_eq!(out.width, 64);
-        assert_eq!(out.height, 40 + 40 + 8 + 32);
-        assert_eq!(scan.unwrap().beams.len(), 64);
+        assert_eq!(r.frame.width, 64);
+        assert_eq!(r.frame.height, 40 + 40 + 8 + 32);
+        assert_eq!(r.scan.unwrap().beams.len(), 64);
     }
 
     #[test]
@@ -278,6 +339,9 @@ mod tests {
             max_frames: Some(3),
             every: 2,
             smooth: 0.2,
+            scan_csv: None,
+            cloud: None,
+            cloud_step: 2,
             lidar: None,
         };
         let mut seen = 0;
@@ -285,6 +349,36 @@ mod tests {
         assert_eq!((report.frames, seen), (3, 3));
         let info = crate::video::probe(&report.output).unwrap();
         assert_eq!((info.width, info.height), (16, 16));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn image_mode_writes_cloud_and_scan_csv() {
+        let dir = std::env::temp_dir().join(format!("monolidar-exp-{}", std::process::id()));
+        let input = dir.join("in.png");
+        imageio::save(&Frame::new(32, 20), &input).unwrap();
+        let opts = Options {
+            input,
+            output: Some(dir.join("out.png")),
+            model: PathBuf::new(),
+            size: 518,
+            palette: Palette::Inferno,
+            threads: 0,
+            crop: None,
+            max_frames: None,
+            every: 1,
+            smooth: 1.0,
+            scan_csv: Some(dir.join("scan.csv")),
+            cloud: Some(dir.join("cloud.ply")),
+            cloud_step: 2,
+            lidar: Some(LidarOptions::default()),
+        };
+        let report = run_image(&mut Ramp, &opts).unwrap();
+        assert_eq!(report.extras.len(), 2);
+        let csv = std::fs::read_to_string(dir.join("scan.csv")).unwrap();
+        assert_eq!(csv.lines().count(), 1 + 32);
+        let ply = std::fs::read_to_string(dir.join("cloud.ply")).unwrap();
+        assert!(ply.starts_with("ply"));
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -301,6 +395,9 @@ mod tests {
             max_frames: None,
             every: 1,
             smooth: 1.0,
+            scan_csv: None,
+            cloud: None,
+            cloud_step: 2,
             lidar: None,
         };
         let f = prepare_input(Frame::new(4, 4), &opts).unwrap();

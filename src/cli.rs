@@ -35,6 +35,9 @@ VIRTUAL LIDAR:
         --beams <N>         Beams per sweep (default: 181)
         --fov <DEG>         Camera horizontal field of view (default: 80)
         --max-range <U>     Far limit in relative units (default: 12)
+        --scan-csv <PATH>   Write every scan to a CSV file (one row per beam)
+        --cloud <PATH>      Write a colored 3D point cloud (.ply) of the first frame
+        --cloud-step <N>    Use every Nth pixel for the cloud (default: 2)
 
     -h, --help              Show this help
 ";
@@ -52,6 +55,9 @@ pub struct Options {
     pub max_frames: Option<usize>,
     pub every: usize,
     pub smooth: f32,
+    pub scan_csv: Option<PathBuf>,
+    pub cloud: Option<PathBuf>,
+    pub cloud_step: usize,
     /// `None` when `--no-lidar` is given.
     pub lidar: Option<LidarOptions>,
 }
@@ -121,6 +127,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command> {
         max_frames: None,
         every: 1,
         smooth: 0.2,
+        scan_csv: None,
+        cloud: None,
+        cloud_step: 2,
         lidar: Some(LidarOptions::default()),
     };
     let mut lidar = LidarOptions::default();
@@ -137,6 +146,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command> {
             "--every" => opts.every = number(&value(&mut args, &arg)?, &arg)?.max(1),
             "--smooth" => opts.smooth = fraction(&value(&mut args, &arg)?, &arg, 0.01, 1.0)?,
             "--no-lidar" => no_lidar = true,
+            "--scan-csv" => opts.scan_csv = Some(value(&mut args, &arg)?.into()),
+            "--cloud" => opts.cloud = Some(value(&mut args, &arg)?.into()),
+            "--cloud-step" => opts.cloud_step = number(&value(&mut args, &arg)?, &arg)?.max(1),
             "--scan-row" => lidar.scan.row = fraction(&value(&mut args, &arg)?, &arg, 0.0, 1.0)?,
             "--beams" => lidar.scan.beams = number(&value(&mut args, &arg)?, &arg)?.max(1),
             "--fov" => lidar.hfov = fraction(&value(&mut args, &arg)?, &arg, 10.0, 170.0)?,
@@ -159,6 +171,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command> {
     }
     if opts.size < crate::preprocess::PATCH {
         return Err(Error::Usage("--size must be at least 14".into()));
+    }
+    if no_lidar && (opts.scan_csv.is_some() || opts.cloud.is_some()) {
+        return Err(Error::Usage(
+            "--scan-csv and --cloud need the virtual LiDAR; remove --no-lidar".into(),
+        ));
     }
     opts.lidar = (!no_lidar).then_some(lidar);
     opts.input = input.ok_or_else(|| Error::Usage("no input file given".into()))?;
@@ -208,6 +225,26 @@ mod tests {
             Err(Error::Usage(_))
         ));
         assert!(matches!(run(&["a", "--fov", "x"]), Err(Error::Usage(_))));
+    }
+
+    #[test]
+    fn export_flags_are_parsed() {
+        let o = opts(&[
+            "a.mp4",
+            "--scan-csv",
+            "s.csv",
+            "--cloud",
+            "c.ply",
+            "--cloud-step",
+            "4",
+        ]);
+        assert_eq!(o.scan_csv, Some(PathBuf::from("s.csv")));
+        assert_eq!(o.cloud, Some(PathBuf::from("c.ply")));
+        assert_eq!(o.cloud_step, 4);
+        assert!(matches!(
+            run(&["a", "--cloud", "c.ply", "--no-lidar"]),
+            Err(Error::Usage(_))
+        ));
     }
 
     #[test]
