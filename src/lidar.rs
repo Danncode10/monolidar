@@ -50,6 +50,16 @@ pub struct Beam {
     pub z: f32,
 }
 
+impl Beam {
+    /// True when nothing was hit before the far limit (a real LiDAR reports no return).
+    pub fn is_return(&self, max_range: f32) -> bool {
+        self.z < max_range * NO_RETURN_FRACTION
+    }
+}
+
+/// Beams whose forward depth reaches this fraction of `max_range` count as "no return".
+pub const NO_RETURN_FRACTION: f32 = 0.95;
+
 /// A full sweep, left to right.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scan {
@@ -134,6 +144,24 @@ mod tests {
         assert_eq!(s.beams.len(), 20);
         assert!(s.beams[10].range < 2.0);
         assert!(s.beams[0].range > 19.0);
+    }
+
+    #[test]
+    fn far_limit_is_no_return() {
+        let near = Beam {
+            column: 0,
+            azimuth: 0.0,
+            range: 3.0,
+            x: 0.0,
+            z: 3.0,
+        };
+        let far = Beam {
+            z: 19.9,
+            range: 19.9,
+            ..near
+        };
+        assert!(near.is_return(20.0));
+        assert!(!far.is_return(20.0));
     }
 
     #[test]

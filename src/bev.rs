@@ -87,6 +87,9 @@ pub fn render(scan: &Scan, view: &View, lut: &Lut) -> Frame {
 
     // Returns, colored by closeness.
     for (b, &(px, py)) in scan.beams.iter().zip(&ends) {
+        if !b.is_return(view.max_range) {
+            continue;
+        }
         let t = 1.0 - (b.range / view.max_range).clamp(0.0, 1.0);
         disc(&mut f, px, py, 2.2, lut.color(0.25 + 0.75 * t), 1.0);
     }
@@ -127,6 +130,18 @@ mod tests {
         let v = View::new(200, 100, 20.0);
         let (_, top) = v.to_pixel(0.0, 20.0);
         assert!(top >= 0.0);
+    }
+
+    #[test]
+    fn no_return_beams_get_no_dot() {
+        let v = View::new(120, 80, 20.0);
+        let scan = Scan {
+            row: 0,
+            beams: vec![beam(0.0, 19.9)],
+        };
+        let f = render(&scan, &v, &Lut::new(Palette::Inferno));
+        let (px, py) = v.to_pixel(0.0, 19.9);
+        assert!(f.get(px as usize, py as usize)[0] < 120);
     }
 
     #[test]

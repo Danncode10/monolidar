@@ -33,7 +33,9 @@ pub fn range_profile(scan: &Scan, width: usize, height: usize, max_range: f32, l
     let n = scan.beams.len().max(1);
     for x in 0..width {
         let i = (x * n / width.max(1)).min(n - 1);
-        let Some(b) = scan.beams.get(i) else { continue };
+        let Some(b) = scan.beams.get(i).filter(|b| b.is_return(max_range)) else {
+            continue;
+        };
         let closeness = 1.0 - (b.range / max_range).clamp(0.0, 1.0);
         let bar = (closeness * (height as f32 - 2.0)).round() as usize;
         let color = lut.color(closeness);
