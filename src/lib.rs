@@ -1,5 +1,6 @@
 //! monolidar library: monocular depth estimation and virtual LiDAR.
 
+pub mod cli;
 pub mod colormap;
 pub mod depth;
 pub mod error;

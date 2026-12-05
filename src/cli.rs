@@ -1,0 +1,147 @@
+//! Command-line parsing (no dependencies). Turns `std::env::args` into an `Options` value.
+
+use std::path::PathBuf;
+
+use crate::colormap::Palette;
+use crate::model::DEFAULT_MODEL;
+use crate::preprocess::DEFAULT_SHORT_SIDE;
+use crate::{Error, Result};
+
+pub const HELP: &str = "\
+monolidar: virtual LiDAR from a single camera
+
+USAGE:
+    monolidar <INPUT> [OPTIONS]
+
+INPUT is an image (.png/.jpg) or a video (anything ffmpeg reads).
+
+OPTIONS:
+    -o, --output <PATH>     Output file (default: out/<input name>_depth.<ext>)
+    -m, --model <PATH>      ONNX model (default: models/depth_anything_v2_small.onnx)
+        --size <N>          Model input short side, rounded to x14 (default: 518)
+        --palette <NAME>    inferno | gray (default: inferno)
+        --threads <N>       ONNX Runtime threads, 0 = auto (default: 0)
+    -h, --help              Show this help
+";
+
+/// Everything the user asked for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Options {
+    pub input: PathBuf,
+    pub output: Option<PathBuf>,
+    pub model: PathBuf,
+    pub size: usize,
+    pub palette: Palette,
+    pub threads: usize,
+}
+
+/// What `main` should do.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    Help,
+    Run(Options),
+}
+
+fn value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String> {
+    args.next()
+        .ok_or_else(|| Error::Usage(format!("{flag} needs a value")))
+}
+
+fn number(text: &str, flag: &str) -> Result<usize> {
+    text.parse()
+        .map_err(|_| Error::Usage(format!("{flag} expects a whole number, got `{text}`")))
+}
+
+fn palette(text: &str) -> Result<Palette> {
+    match text.to_ascii_lowercase().as_str() {
+        "inferno" => Ok(Palette::Inferno),
+        "gray" | "grey" => Ok(Palette::Gray),
+        other => Err(Error::Usage(format!("unknown palette `{other}`"))),
+    }
+}
+
+/// Parses arguments, not counting the program name.
+pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command> {
+    let mut args = args.into_iter();
+    let mut input = None;
+    let mut opts = Options {
+        input: PathBuf::new(),
+        output: None,
+        model: PathBuf::from(DEFAULT_MODEL),
+        size: DEFAULT_SHORT_SIDE,
+        palette: Palette::Inferno,
+        threads: 0,
+    };
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "-o" | "--output" => opts.output = Some(value(&mut args, &arg)?.into()),
+            "-m" | "--model" => opts.model = value(&mut args, &arg)?.into(),
+            "--size" => opts.size = number(&value(&mut args, &arg)?, &arg)?,
+            "--palette" => opts.palette = palette(&value(&mut args, &arg)?)?,
+            "--threads" => opts.threads = number(&value(&mut args, &arg)?, &arg)?,
+            flag if flag.starts_with('-') && flag.len() > 1 => {
+                return Err(Error::Usage(format!("unknown option `{flag}`")));
+            }
+            path if input.is_none() => input = Some(PathBuf::from(path)),
+            extra => return Err(Error::Usage(format!("unexpected argument `{extra}`"))),
+        }
+    }
+    if opts.size < crate::preprocess::PATCH {
+        return Err(Error::Usage("--size must be at least 14".into()));
+    }
+    opts.input = input.ok_or_else(|| Error::Usage("no input file given".into()))?;
+    Ok(Command::Run(opts))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(args: &[&str]) -> Result<Command> {
+        parse(args.iter().map(|s| s.to_string()))
+    }
+
+    fn opts(args: &[&str]) -> Options {
+        match run(args).unwrap() {
+            Command::Run(o) => o,
+            Command::Help => panic!("expected run"),
+        }
+    }
+
+    #[test]
+    fn defaults_apply() {
+        let o = opts(&["street.mp4"]);
+        assert_eq!(o.input, PathBuf::from("street.mp4"));
+        assert_eq!(o.size, 518);
+        assert_eq!(o.palette, Palette::Inferno);
+        assert_eq!(o.model, PathBuf::from(DEFAULT_MODEL));
+    }
+
+    #[test]
+    fn flags_are_read() {
+        let o = opts(&["a.png", "-o", "b.png", "--size", "252", "--palette", "gray"]);
+        assert_eq!(o.output, Some(PathBuf::from("b.png")));
+        assert_eq!(o.size, 252);
+        assert_eq!(o.palette, Palette::Gray);
+    }
+
+    #[test]
+    fn help_wins() {
+        assert_eq!(run(&["a.png", "--help"]).unwrap(), Command::Help);
+    }
+
+    #[test]
+    fn errors_are_usage_errors() {
+        assert!(matches!(run(&[]), Err(Error::Usage(_))));
+        assert!(matches!(run(&["a", "--size"]), Err(Error::Usage(_))));
+        assert!(matches!(run(&["a", "--size", "x"]), Err(Error::Usage(_))));
+        assert!(matches!(run(&["a", "--size", "5"]), Err(Error::Usage(_))));
+        assert!(matches!(run(&["a", "--bogus"]), Err(Error::Usage(_))));
+        assert!(matches!(run(&["a", "b"]), Err(Error::Usage(_))));
+        assert!(matches!(
+            run(&["a", "--palette", "rainbow"]),
+            Err(Error::Usage(_))
+        ));
+    }
+}
