@@ -14,6 +14,7 @@ pub mod frame;
 pub mod imageio;
 pub mod lidar;
 pub mod model;
+pub mod overlay;
 pub mod preprocess;
 pub mod resize;
 pub mod video;
