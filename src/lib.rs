@@ -5,6 +5,7 @@ pub mod depth;
 pub mod error;
 pub mod frame;
 pub mod imageio;
+pub mod model;
 pub mod preprocess;
 pub mod resize;
 
