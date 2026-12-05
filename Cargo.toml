@@ -1,0 +1,37 @@
+[package]
+name = "monolidar"
+version = "0.1.0"
+edition = "2024"
+description = "Virtual LiDAR from a single camera: monocular depth estimation in Rust"
+license = "MIT"
+readme = "README.md"
+
+[dependencies]
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+print_stdout = "warn"   # only main.rs talks to the terminal
+print_stderr = "warn"
+
+[profile.dev]
+debug = "line-tables-only"
+
+# Tensor maths is slow without optimizations, so even dev builds optimize our deps.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
