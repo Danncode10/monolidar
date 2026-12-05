@@ -4,10 +4,11 @@ use std::path::{Path, PathBuf};
 
 use crate::cli::Options;
 use crate::colormap::Lut;
+use crate::compose::crop;
 use crate::depth::normalize;
 use crate::estimator::{DepthSource, Estimator};
 use crate::model::DepthModel;
-use crate::{Result, imageio};
+use crate::{Frame, Result, imageio};
 
 /// What a run produced, for the summary printed by `main`.
 #[derive(Debug, Clone, PartialEq)]
@@ -26,8 +27,16 @@ pub fn default_output(input: &Path, ext: &str) -> PathBuf {
 }
 
 /// Depth for one still image, painted with the chosen palette.
+/// Applies `--crop` if given.
+pub fn prepare_input(frame: Frame, opts: &Options) -> Result<Frame> {
+    match opts.crop {
+        Some(r) => crop(&frame, r),
+        None => Ok(frame),
+    }
+}
+
 pub fn run_image(source: &mut dyn DepthSource, opts: &Options) -> Result<Report> {
-    let frame = imageio::load(&opts.input)?;
+    let frame = prepare_input(imageio::load(&opts.input)?, opts)?;
     let depth = normalize(&source.estimate(&frame)?);
     let painted = Lut::new(opts.palette).apply(&depth);
     let output = opts
@@ -82,11 +91,27 @@ mod tests {
             size: 518,
             palette: Palette::Gray,
             threads: 0,
+            crop: None,
         };
         let report = run_image(&mut Ramp, &opts).unwrap();
         let out = imageio::load(&report.output).unwrap();
         assert_eq!(out.get(0, 0), [0, 0, 0]);
         assert_eq!(out.get(0, 2), [255, 255, 255]);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn crop_option_is_applied() {
+        let opts = Options {
+            input: PathBuf::new(),
+            output: None,
+            model: PathBuf::new(),
+            size: 518,
+            palette: Palette::Gray,
+            threads: 0,
+            crop: crate::compose::Rect::parse("1,1,2,2"),
+        };
+        let f = prepare_input(Frame::new(4, 4), &opts).unwrap();
+        assert_eq!((f.width, f.height), (2, 2));
     }
 }

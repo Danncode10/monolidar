@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use crate::colormap::Palette;
+use crate::compose::Rect;
 use crate::model::DEFAULT_MODEL;
 use crate::preprocess::DEFAULT_SHORT_SIDE;
 use crate::{Error, Result};
@@ -21,6 +22,7 @@ OPTIONS:
         --size <N>          Model input short side, rounded to x14 (default: 518)
         --palette <NAME>    inferno | gray (default: inferno)
         --threads <N>       ONNX Runtime threads, 0 = auto (default: 0)
+        --crop <X,Y,W,H>    Only use this part of the input (e.g. to cut away borders)
     -h, --help              Show this help
 ";
 
@@ -33,6 +35,7 @@ pub struct Options {
     pub size: usize,
     pub palette: Palette,
     pub threads: usize,
+    pub crop: Option<Rect>,
 }
 
 /// What `main` should do.
@@ -71,6 +74,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command> {
         size: DEFAULT_SHORT_SIDE,
         palette: Palette::Inferno,
         threads: 0,
+        crop: None,
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -80,6 +84,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command> {
             "--size" => opts.size = number(&value(&mut args, &arg)?, &arg)?,
             "--palette" => opts.palette = palette(&value(&mut args, &arg)?)?,
             "--threads" => opts.threads = number(&value(&mut args, &arg)?, &arg)?,
+            "--crop" => {
+                let text = value(&mut args, &arg)?;
+                let rect = Rect::parse(&text).ok_or_else(|| {
+                    Error::Usage(format!("--crop expects X,Y,WIDTH,HEIGHT, got `{text}`"))
+                })?;
+                opts.crop = Some(rect);
+            }
             flag if flag.starts_with('-') && flag.len() > 1 => {
                 return Err(Error::Usage(format!("unknown option `{flag}`")));
             }
@@ -124,6 +135,13 @@ mod tests {
         assert_eq!(o.output, Some(PathBuf::from("b.png")));
         assert_eq!(o.size, 252);
         assert_eq!(o.palette, Palette::Gray);
+    }
+
+    #[test]
+    fn crop_is_parsed_and_validated() {
+        let o = opts(&["a.mp4", "--crop", "0,130,720,405"]);
+        assert_eq!(o.crop.map(|r| (r.y, r.height)), Some((130, 405)));
+        assert!(matches!(run(&["a", "--crop", "1,2"]), Err(Error::Usage(_))));
     }
 
     #[test]
