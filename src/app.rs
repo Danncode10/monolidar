@@ -2,12 +2,16 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::cli::Options;
+use crate::bev::{self, View};
+use crate::camera::Camera;
+use crate::cli::{LidarOptions, Options};
 use crate::colormap::Lut;
 use crate::compose::{crop, vstack};
 use crate::depth::normalize;
 use crate::estimator::{DepthSource, Estimator};
+use crate::lidar::{Scan, scan};
 use crate::model::DepthModel;
+use crate::overlay;
 use crate::video::{Reader, Writer};
 use crate::{Frame, Result, imageio};
 
@@ -38,8 +42,7 @@ pub fn prepare_input(frame: Frame, opts: &Options) -> Result<Frame> {
 
 pub fn run_image(source: &mut dyn DepthSource, opts: &Options) -> Result<Report> {
     let frame = prepare_input(imageio::load(&opts.input)?, opts)?;
-    let depth = normalize(&source.estimate(&frame)?);
-    let painted = Lut::new(opts.palette).apply(&depth);
+    let (painted, _) = render_frame(source, &frame, &Lut::new(opts.palette), opts.lidar)?;
     let output = opts
         .output
         .clone()
@@ -57,10 +60,33 @@ pub fn is_image(path: &Path) -> bool {
     matches!(ext.as_str(), "png" | "jpg" | "jpeg")
 }
 
-/// One video frame turned into the output layout: camera on top, depth below.
-pub fn render_frame(source: &mut dyn DepthSource, frame: &Frame, lut: &Lut) -> Result<Frame> {
+/// One frame turned into the output layout. Without LiDAR: just the depth map for images,
+/// camera over depth for videos is handled by the caller. With LiDAR: camera and depth with
+/// the scan line, the range profile, and the bird's-eye view, stacked top to bottom.
+pub fn render_frame(
+    source: &mut dyn DepthSource,
+    frame: &Frame,
+    lut: &Lut,
+    lidar: Option<LidarOptions>,
+) -> Result<(Frame, Option<Scan>)> {
     let depth = normalize(&source.estimate(frame)?);
-    Ok(vstack(&[frame, &lut.apply(&depth)]))
+    let mut painted = lut.apply(&depth);
+    let Some(l) = lidar else {
+        return Ok((painted, None));
+    };
+    let cam = Camera::from_hfov(frame.width, frame.height, l.hfov);
+    let sweep = scan(&depth, &cam, &l.scan);
+    let mut camera = frame.clone();
+    overlay::scan_line(&mut camera, &sweep);
+    overlay::scan_line(&mut painted, &sweep);
+    let w = frame.width;
+    let profile = overlay::range_profile(&sweep, w, (w / 8).max(8), l.scan.max_range, lut);
+    let view = View::new(w, (w / 2).max(16), l.scan.max_range);
+    let top_down = bev::render(&sweep, &view, lut);
+    Ok((
+        vstack(&[&camera, &painted, &profile, &top_down]),
+        Some(sweep),
+    ))
 }
 
 /// Depth for every (or every Nth) frame of a video, written as a stacked MP4.
@@ -87,7 +113,13 @@ pub fn run_video(
         if opts.max_frames.is_some_and(|m| written >= m) {
             break;
         }
-        let out = render_frame(source, &prepare_input(frame, opts)?, &lut)?;
+        let frame = prepare_input(frame, opts)?;
+        let (rendered, _) = render_frame(source, &frame, &lut, opts.lidar)?;
+        let out = if opts.lidar.is_some() {
+            rendered
+        } else {
+            vstack(&[&frame, &rendered])
+        };
         let w = match writer.as_mut() {
             Some(w) => w,
             None => writer.insert(Writer::create(&output, out.width, out.height, fps)?),
@@ -157,6 +189,7 @@ mod tests {
             crop: None,
             max_frames: None,
             every: 1,
+            lidar: None,
         };
         let report = run_image(&mut Ramp, &opts).unwrap();
         let out = imageio::load(&report.output).unwrap();
@@ -174,11 +207,27 @@ mod tests {
     }
 
     #[test]
-    fn render_frame_stacks_camera_over_depth() {
+    fn render_frame_without_lidar_is_just_depth() {
         let f = Frame::new(4, 3);
-        let out = render_frame(&mut Ramp, &f, &Lut::new(Palette::Gray)).unwrap();
-        assert_eq!((out.width, out.height), (4, 6));
-        assert_eq!(out.get(0, 5), [255, 255, 255]);
+        let (out, scan) = render_frame(&mut Ramp, &f, &Lut::new(Palette::Gray), None).unwrap();
+        assert_eq!((out.width, out.height), (4, 3));
+        assert_eq!(out.get(0, 2), [255, 255, 255]);
+        assert!(scan.is_none());
+    }
+
+    #[test]
+    fn render_frame_with_lidar_stacks_all_panels() {
+        let f = Frame::new(64, 40);
+        let (out, scan) = render_frame(
+            &mut Ramp,
+            &f,
+            &Lut::new(Palette::Inferno),
+            Some(LidarOptions::default()),
+        )
+        .unwrap();
+        assert_eq!(out.width, 64);
+        assert_eq!(out.height, 40 + 40 + 8 + 32);
+        assert_eq!(scan.unwrap().beams.len(), 64);
     }
 
     #[test]
@@ -207,6 +256,7 @@ mod tests {
             crop: None,
             max_frames: Some(3),
             every: 2,
+            lidar: None,
         };
         let mut seen = 0;
         let report = run_video(&mut Ramp, &opts, &mut |n| seen = n).unwrap();
@@ -228,6 +278,7 @@ mod tests {
             crop: crate::compose::Rect::parse("1,1,2,2"),
             max_frames: None,
             every: 1,
+            lidar: None,
         };
         let f = prepare_input(Frame::new(4, 4), &opts).unwrap();
         assert_eq!((f.width, f.height), (2, 2));

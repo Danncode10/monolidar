@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use crate::colormap::Palette;
 use crate::compose::Rect;
+use crate::lidar::ScanConfig;
 use crate::model::DEFAULT_MODEL;
 use crate::preprocess::DEFAULT_SHORT_SIDE;
 use crate::{Error, Result};
@@ -26,6 +27,14 @@ OPTIONS:
         --crop <X,Y,W,H>    Only use this part of the input (e.g. to cut away borders)
         --max-frames <N>    Video: stop after N output frames (default: all)
         --every <N>         Video: use every Nth frame (default: 1)
+
+VIRTUAL LIDAR:
+        --no-lidar          Only output depth (no scan, profile or bird's-eye view)
+        --scan-row <F>      Scan height as a fraction of the image, 0..1 (default: 0.62)
+        --beams <N>         Beams per sweep (default: 181)
+        --fov <DEG>         Camera horizontal field of view (default: 80)
+        --max-range <U>     Far limit in relative units (default: 20)
+
     -h, --help              Show this help
 ";
 
@@ -41,6 +50,24 @@ pub struct Options {
     pub crop: Option<Rect>,
     pub max_frames: Option<usize>,
     pub every: usize,
+    /// `None` when `--no-lidar` is given.
+    pub lidar: Option<LidarOptions>,
+}
+
+/// Virtual LiDAR settings.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LidarOptions {
+    pub scan: ScanConfig,
+    pub hfov: f32,
+}
+
+impl Default for LidarOptions {
+    fn default() -> Self {
+        Self {
+            scan: ScanConfig::default(),
+            hfov: 80.0,
+        }
+    }
 }
 
 /// What `main` should do.
@@ -58,6 +85,15 @@ fn value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String> 
 fn number(text: &str, flag: &str) -> Result<usize> {
     text.parse()
         .map_err(|_| Error::Usage(format!("{flag} expects a whole number, got `{text}`")))
+}
+
+fn fraction(text: &str, flag: &str, lo: f32, hi: f32) -> Result<f32> {
+    match text.parse::<f32>() {
+        Ok(v) if v.is_finite() && (lo..=hi).contains(&v) => Ok(v),
+        _ => Err(Error::Usage(format!(
+            "{flag} expects a number from {lo} to {hi}, got `{text}`"
+        ))),
+    }
 }
 
 fn palette(text: &str) -> Result<Palette> {
@@ -82,7 +118,10 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command> {
         crop: None,
         max_frames: None,
         every: 1,
+        lidar: Some(LidarOptions::default()),
     };
+    let mut lidar = LidarOptions::default();
+    let mut no_lidar = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => return Ok(Command::Help),
@@ -93,6 +132,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command> {
             "--threads" => opts.threads = number(&value(&mut args, &arg)?, &arg)?,
             "--max-frames" => opts.max_frames = Some(number(&value(&mut args, &arg)?, &arg)?),
             "--every" => opts.every = number(&value(&mut args, &arg)?, &arg)?.max(1),
+            "--no-lidar" => no_lidar = true,
+            "--scan-row" => lidar.scan.row = fraction(&value(&mut args, &arg)?, &arg, 0.0, 1.0)?,
+            "--beams" => lidar.scan.beams = number(&value(&mut args, &arg)?, &arg)?.max(1),
+            "--fov" => lidar.hfov = fraction(&value(&mut args, &arg)?, &arg, 10.0, 170.0)?,
+            "--max-range" => {
+                lidar.scan.max_range = fraction(&value(&mut args, &arg)?, &arg, 2.0, 1000.0)?;
+            }
             "--crop" => {
                 let text = value(&mut args, &arg)?;
                 let rect = Rect::parse(&text).ok_or_else(|| {
@@ -110,6 +156,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command> {
     if opts.size < crate::preprocess::PATCH {
         return Err(Error::Usage("--size must be at least 14".into()));
     }
+    opts.lidar = (!no_lidar).then_some(lidar);
     opts.input = input.ok_or_else(|| Error::Usage("no input file given".into()))?;
     Ok(Command::Run(opts))
 }
@@ -144,6 +191,19 @@ mod tests {
         assert_eq!(o.output, Some(PathBuf::from("b.png")));
         assert_eq!(o.size, 252);
         assert_eq!(o.palette, Palette::Gray);
+    }
+
+    #[test]
+    fn lidar_flags_are_parsed() {
+        let o = opts(&["a.mp4", "--scan-row", "0.7", "--beams", "90", "--fov", "70"]);
+        let l = o.lidar.unwrap();
+        assert_eq!((l.scan.row, l.scan.beams, l.hfov), (0.7, 90, 70.0));
+        assert!(opts(&["a.mp4", "--no-lidar"]).lidar.is_none());
+        assert!(matches!(
+            run(&["a", "--scan-row", "1.5"]),
+            Err(Error::Usage(_))
+        ));
+        assert!(matches!(run(&["a", "--fov", "x"]), Err(Error::Usage(_))));
     }
 
     #[test]
