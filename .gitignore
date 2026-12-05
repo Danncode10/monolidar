@@ -2,3 +2,4 @@
 /models/*.onnx
 /out/
 *.mp4
+.DS_Store
