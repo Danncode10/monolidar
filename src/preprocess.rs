@@ -6,8 +6,10 @@ use crate::resize::resize_frame;
 
 /// Depth Anything is a ViT with 14x14 pixel patches.
 pub const PATCH: usize = 14;
-/// The short side the model was trained at.
-pub const DEFAULT_SHORT_SIDE: usize = 518;
+/// The short side the model was trained at. Full quality, but one frame peaks at ~8.5 GB.
+pub const TRAINED_SHORT_SIDE: usize = 518;
+/// Our default: ~2 GB per frame, so it runs on an 8 GB laptop with near-identical depth.
+pub const DEFAULT_SHORT_SIDE: usize = 308;
 /// ImageNet channel means (RGB).
 pub const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
 /// ImageNet channel standard deviations (RGB).
@@ -65,7 +67,7 @@ mod tests {
 
     #[test]
     fn full_hd_matches_depth_anything_size() {
-        assert_eq!(input_size(1920, 1080, 518), (924, 518));
+        assert_eq!(input_size(1920, 1080, TRAINED_SHORT_SIDE), (924, 518));
     }
 
     #[test]

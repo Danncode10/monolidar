@@ -19,7 +19,8 @@ INPUT is an image (.png/.jpg) or a video (anything ffmpeg reads).
 OPTIONS:
     -o, --output <PATH>     Output file (default: out/<input name>_depth.<ext>)
     -m, --model <PATH>      ONNX model (default: models/depth_anything_v2_small.onnx)
-        --size <N>          Model input short side, rounded to x14 (default: 518)
+        --size <N>          Model input short side, rounded to x14 (default: 308).
+                            518 is full quality but needs ~8.5 GB of RAM per frame
         --palette <NAME>    inferno | gray (default: inferno)
         --threads <N>       ONNX Runtime threads, 0 = auto (default: 0)
         --crop <X,Y,W,H>    Only use this part of the input (e.g. to cut away borders)
@@ -132,7 +133,7 @@ mod tests {
     fn defaults_apply() {
         let o = opts(&["street.mp4"]);
         assert_eq!(o.input, PathBuf::from("street.mp4"));
-        assert_eq!(o.size, 518);
+        assert_eq!(o.size, 308);
         assert_eq!(o.palette, Palette::Inferno);
         assert_eq!(o.model, PathBuf::from(DEFAULT_MODEL));
     }
