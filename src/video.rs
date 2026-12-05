@@ -1,9 +1,9 @@
 //! Video in and out through the `ffmpeg` / `ffprobe` command-line tools, streaming raw RGB
 //! frames over pipes. No native bindings, so any ffmpeg build on PATH works.
 
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use crate::{Error, Frame, Result};
 
@@ -118,6 +118,89 @@ impl Drop for Reader {
     }
 }
 
+/// Encodes RGB frames into an H.264 MP4 that plays everywhere.
+#[derive(Debug)]
+pub struct Writer {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    width: usize,
+    height: usize,
+}
+
+impl Writer {
+    /// Starts ffmpeg writing `path`. Width and height are rounded down to even numbers,
+    /// which yuv420p needs; frames are cropped to match.
+    pub fn create(path: &Path, width: usize, height: usize, fps: f64) -> Result<Self> {
+        let (width, height) = (width & !1, height & !1);
+        if width == 0 || height == 0 {
+            return Err(Error::Shape("output video would be empty".into()));
+        }
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).map_err(|e| Error::io(dir.display().to_string(), e))?;
+        }
+        let mut child = Command::new("ffmpeg")
+            .args([
+                "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s",
+            ])
+            .arg(format!("{width}x{height}"))
+            .arg("-r")
+            .arg(format!("{fps:.3}"))
+            .args([
+                "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18",
+            ])
+            .args(["-movflags", "+faststart"])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|e| Error::Video(format!("ffmpeg not found ({e}). Install ffmpeg")))?;
+        let stdin = child.stdin.take();
+        Ok(Self {
+            child,
+            stdin,
+            width,
+            height,
+        })
+    }
+
+    /// Appends one frame (cropped to the writer's even size).
+    pub fn write(&mut self, frame: &Frame) -> Result<()> {
+        if frame.width < self.width || frame.height < self.height {
+            return Err(Error::Shape(format!(
+                "frame {}x{} is smaller than the video {}x{}",
+                frame.width, frame.height, self.width, self.height
+            )));
+        }
+        let stdin = self
+            .stdin
+            .as_mut()
+            .ok_or_else(|| Error::Video("video already finished".into()))?;
+        let row = self.width * 3;
+        for y in 0..self.height {
+            let start = y * frame.width * 3;
+            stdin
+                .write_all(&frame.data[start..start + row])
+                .map_err(|e| Error::Video(format!("ffmpeg stopped accepting frames: {e}")))?;
+        }
+        Ok(())
+    }
+
+    /// Closes the stream and waits for ffmpeg to finish the file.
+    pub fn finish(mut self) -> Result<()> {
+        drop(self.stdin.take());
+        let status = self
+            .child
+            .wait()
+            .map_err(|e| Error::Video(format!("waiting for ffmpeg failed: {e}")))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(Error::Video(format!("ffmpeg exited with {status}")))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,5 +231,42 @@ mod tests {
     #[test]
     fn missing_rate_defaults_to_30() {
         assert_eq!(parse_probe("10,10").unwrap().fps, 30.0);
+    }
+
+    #[test]
+    fn writer_and_reader_round_trip_through_ffmpeg() {
+        if Command::new("ffmpeg").arg("-version").output().is_err() {
+            return; // ffmpeg not installed on this machine
+        }
+        let dir = std::env::temp_dir().join(format!("monolidar-vid-{}", std::process::id()));
+        let path = dir.join("rt.mp4");
+        let mut w = Writer::create(&path, 33, 20, 10.0).unwrap();
+        let gray = Frame::from_raw(33, 20, vec![128; 33 * 20 * 3]).unwrap();
+        for _ in 0..5 {
+            w.write(&gray).unwrap();
+        }
+        w.finish().unwrap();
+
+        let mut r = Reader::open(&path).unwrap();
+        assert_eq!((r.info.width, r.info.height), (32, 20));
+        let mut count = 0;
+        while let Some(f) = r.next_frame().unwrap() {
+            assert!((f.get(5, 5)[0] as i32 - 128).abs() < 6);
+            count += 1;
+        }
+        assert_eq!(count, 5);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn writer_rejects_small_frames() {
+        if Command::new("ffmpeg").arg("-version").output().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("monolidar-vid2-{}", std::process::id()));
+        let mut w = Writer::create(&dir.join("x.mp4"), 16, 16, 10.0).unwrap();
+        assert!(w.write(&Frame::new(8, 8)).is_err());
+        w.finish().ok();
+        std::fs::remove_dir_all(dir).ok();
     }
 }
