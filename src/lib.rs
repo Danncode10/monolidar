@@ -11,6 +11,7 @@ pub mod imageio;
 pub mod model;
 pub mod preprocess;
 pub mod resize;
+pub mod video;
 
 pub use error::{Error, Result};
 pub use frame::{Frame, Map};
