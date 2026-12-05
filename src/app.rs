@@ -84,7 +84,7 @@ pub fn render_frame(
     overlay::scan_line(&mut painted, &sweep);
     let w = frame.width;
     let profile = overlay::range_profile(&sweep, w, (w / 8).max(8), l.scan.max_range, lut);
-    let view = View::new(w, (w / 2).max(16), l.scan.max_range);
+    let view = View::fit(&sweep, w, (w / 2).max(16), l.scan.max_range);
     let top_down = bev::render(&sweep, &view, lut);
     Ok((
         vstack(&[&camera, &painted, &profile, &top_down]),

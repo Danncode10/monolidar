@@ -1,5 +1,5 @@
 //! Bird's-eye view of a virtual LiDAR scan: the sensor at the bottom, free space as a fan,
-//! returns as dots colored by distance (close = bright), range rings every 5 units.
+//! returns as dots colored by distance (close = bright), range rings at a nice step.
 
 use crate::Frame;
 use crate::colormap::Lut;
@@ -37,6 +37,27 @@ impl View {
         }
     }
 
+    /// A view zoomed to the scan's returns: the 90th-percentile return range plus headroom,
+    /// rounded up to a nice number, never beyond `max_range`.
+    pub fn fit(scan: &Scan, width: usize, height: usize, max_range: f32) -> Self {
+        let mut ranges: Vec<f32> = scan
+            .beams
+            .iter()
+            .filter(|b| b.is_return(max_range))
+            .map(|b| b.z)
+            .collect();
+        ranges.sort_by(f32::total_cmp);
+        let reach = ranges
+            .get(ranges.len() * 9 / 10)
+            .map_or(max_range, |r| nice_ceil(r * 1.4));
+        Self::new(width, height, reach.clamp(2.0, max_range.max(2.0)))
+    }
+
+    /// Distance between range rings: 1, 2 or 5 times a power of ten, about 4 rings.
+    pub fn ring_step(&self) -> f32 {
+        nice_ceil(self.max_range / 4.0)
+    }
+
     /// Pixel position of a top-down point.
     pub fn to_pixel(&self, x: f32, z: f32) -> (f32, f32) {
         (
@@ -44,6 +65,25 @@ impl View {
             self.origin.1 - z * self.scale,
         )
     }
+}
+
+/// Rounds up to 1, 2 or 5 times a power of ten.
+pub fn nice_ceil(v: f32) -> f32 {
+    if v <= 0.0 || !v.is_finite() {
+        return 1.0;
+    }
+    let p = 10f32.powf(v.log10().floor());
+    let m = v / p;
+    let step = if m <= 1.0 {
+        1.0
+    } else if m <= 2.0 {
+        2.0
+    } else if m <= 5.0 {
+        5.0
+    } else {
+        10.0
+    };
+    step * p
 }
 
 /// Renders one scan.
@@ -61,7 +101,8 @@ pub fn render(scan: &Scan, view: &View, lut: &Lut) -> Frame {
     let origin = view.to_pixel(0.0, 0.0);
 
     // Range rings as dotted arcs across the forward half-plane.
-    let mut r = 5.0;
+    let step = view.ring_step();
+    let mut r = step;
     while r <= view.max_range + 1e-3 {
         for step in 0..=180 {
             let a = (step as f32).to_radians();
@@ -70,11 +111,19 @@ pub fn render(scan: &Scan, view: &View, lut: &Lut) -> Frame {
                 disc(&mut f, px, py, 0.7, RING, 0.9);
             }
         }
-        r += 5.0;
+        r += step;
     }
 
     // Free space: a fan of triangles from the sensor to each pair of neighbouring returns.
-    let ends: Vec<(f32, f32)> = scan.beams.iter().map(|b| view.to_pixel(b.x, b.z)).collect();
+    // Beams past the view edge are clipped to it, keeping their direction.
+    let ends: Vec<(f32, f32)> = scan
+        .beams
+        .iter()
+        .map(|b| {
+            let k = (view.max_range / b.z.max(1e-6)).min(1.0);
+            view.to_pixel(b.x * k, b.z * k)
+        })
+        .collect();
     for pair in ends.windows(2) {
         triangle(&mut f, [origin, pair[0], pair[1]], FREE, 0.16);
     }
@@ -87,7 +136,7 @@ pub fn render(scan: &Scan, view: &View, lut: &Lut) -> Frame {
 
     // Returns, colored by closeness.
     for (b, &(px, py)) in scan.beams.iter().zip(&ends) {
-        if !b.is_return(view.max_range) {
+        if !b.is_return(view.max_range) || b.z > view.max_range {
             continue;
         }
         let t = 1.0 - (b.range / view.max_range).clamp(0.0, 1.0);
@@ -130,6 +179,31 @@ mod tests {
         let v = View::new(200, 100, 20.0);
         let (_, top) = v.to_pixel(0.0, 20.0);
         assert!(top >= 0.0);
+    }
+
+    #[test]
+    fn nice_ceil_rounds_to_1_2_5() {
+        assert_eq!(nice_ceil(0.7), 1.0);
+        assert_eq!(nice_ceil(1.5), 2.0);
+        assert_eq!(nice_ceil(3.0), 5.0);
+        assert_eq!(nice_ceil(7.0), 10.0);
+        assert_eq!(nice_ceil(23.0), 50.0);
+        assert_eq!(nice_ceil(-1.0), 1.0);
+    }
+
+    #[test]
+    fn fit_zooms_to_close_returns() {
+        let scan = Scan {
+            row: 0,
+            beams: vec![beam(0.0, 1.2), beam(0.5, 1.4), beam(0.0, 11.9)],
+        };
+        let v = View::fit(&scan, 100, 100, 12.0);
+        assert_eq!(v.max_range, 2.0);
+        let empty = Scan {
+            row: 0,
+            beams: vec![],
+        };
+        assert_eq!(View::fit(&empty, 100, 100, 12.0).max_range, 12.0);
     }
 
     #[test]
