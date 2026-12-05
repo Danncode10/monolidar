@@ -19,6 +19,7 @@ pub mod model;
 pub mod overlay;
 pub mod preprocess;
 pub mod resize;
+pub mod scanlog;
 pub mod smooth;
 pub mod video;
 
