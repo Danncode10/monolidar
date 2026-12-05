@@ -7,10 +7,15 @@ A normal camera has no idea how far anything is. monolidar runs a monocular dept
 robot would get from a planar LiDAR: a range scan, a bird's-eye view, the nearest obstacle,
 and a colored 3D point cloud. No stereo rig, no laser.
 
-<p align="center"><img src="docs/demo.gif" width="320" alt="Camera, depth, range profile and bird's-eye view of a street"></p>
+<p align="center"><img src="docs/demo.gif" width="240" alt="Camera, depth, range profile and bird's-eye view of a hall filmed on a phone"></p>
 
-Top to bottom: the camera with the scan line, inferno depth (bright = close), the range
-profile (taller = closer), and the bird's-eye view with free space and returns.
+A handheld iPhone clip of a hall. Top to bottom: the camera with the scan line, inferno
+depth (bright = close), the range profile (taller = closer), and the bird's-eye view with
+free space and returns. Made with:
+
+```sh
+monolidar IMG_2366.MOV --width 540 --every 2 --scan-row 0.45 --scan-csv out/scans.csv --cloud out/cloud.ply
+```
 
 ## How it works
 
@@ -54,6 +59,7 @@ cargo build --release
     --size <N>          model input short side (default 308; 518 = full quality, ~8.5 GB RAM)
     --palette <NAME>    inferno | gray
     --crop <X,Y,W,H>    only use part of the input
+    --width <N>         shrink frames to this width first (phone video: try 540)
     --max-frames <N>    video: stop after N frames
     --every <N>         video: use every Nth frame
     --smooth <A>        video: depth range smoothing (1 = off)
@@ -78,8 +84,21 @@ python3 scripts/plot_scans.py out/scans.csv -o out/scans.png --frame 30
 
 ![Polar scan and range over time](docs/scans.png)
 
-In the timeline on the right, the bright band is the car ahead drifting across the beams
-as the camera moves.
+On the left, one sweep: the stage front is the bright curve ahead, the side walls are
+behind it. On the right, every sweep of the clip stacked in time; the bright blobs are
+things the camera passed close to (a pew at the start, the right side near the end).
+
+## Choosing the scan row
+
+The scan is one horizontal band of the image, like a planar LiDAR mounted at one height.
+Put it where obstacles are and the floor isn't: a little below the horizon.
+
+| Footage | `--scan-row` |
+|---|---|
+| Dashcam, camera level with the road (default) | 0.74 |
+| Handheld phone, portrait, indoors | 0.45 |
+
+Phone videos are read upright automatically (the rotation tag is respected).
 
 ## Memory
 
