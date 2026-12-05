@@ -32,6 +32,9 @@ fn main() -> ExitCode {
                     report.frames,
                     report.output.display()
                 );
+                if let Some(n) = report.nearest {
+                    println!("      {n}");
+                }
                 for extra in &report.extras {
                     println!("      also wrote {}", extra.display());
                 }

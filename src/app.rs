@@ -11,6 +11,7 @@ use crate::estimator::{DepthSource, Estimator};
 use crate::ground;
 use crate::lidar::{Scan, scan};
 use crate::model::DepthModel;
+use crate::obstacle::{Nearest, nearest};
 use crate::overlay;
 use crate::scanlog::ScanLog;
 use crate::smooth::RangeSmoother;
@@ -25,6 +26,8 @@ pub struct Report {
     pub frames: usize,
     /// Extra files written (scan CSV, point cloud).
     pub extras: Vec<PathBuf>,
+    /// The closest obstacle seen in any frame.
+    pub nearest: Option<Nearest>,
 }
 
 /// Default output path: `out/<stem>_depth.<ext>`.
@@ -63,6 +66,7 @@ pub fn run_image(source: &mut dyn DepthSource, opts: &Options) -> Result<Report>
         log.finish()?;
         extras.push(path.clone());
     }
+    let near = frame_nearest(&r, opts);
     let painted = r.frame;
     let output = opts
         .output
@@ -73,6 +77,7 @@ pub fn run_image(source: &mut dyn DepthSource, opts: &Options) -> Result<Report>
         output,
         frames: 1,
         extras,
+        nearest: near,
     })
 }
 
@@ -91,6 +96,21 @@ pub struct Rendered {
     pub frame: Frame,
     pub depth: Map,
     pub scan: Option<Scan>,
+}
+
+/// Keeps whichever obstacle is closer.
+fn closer(a: Option<Nearest>, b: Option<Nearest>) -> Option<Nearest> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(if y.range < x.range { y } else { x }),
+        (x, None) => x,
+        (None, y) => y,
+    }
+}
+
+/// The nearest obstacle in a rendered frame's scan.
+fn frame_nearest(r: &Rendered, opts: &Options) -> Option<Nearest> {
+    let (scan, l) = (r.scan.as_ref()?, opts.lidar?);
+    nearest(scan, l.scan.max_range)
 }
 
 /// Writes the point cloud for one frame if `--cloud` was given.
@@ -162,6 +182,7 @@ pub fn run_video(
         _ => None,
     };
     let mut extras = Vec::new();
+    let mut near = None;
     let mut writer: Option<Writer> = None;
     let (mut index, mut written) = (0usize, 0usize);
     while let Some(frame) = reader.next_frame()? {
@@ -177,6 +198,7 @@ pub fn run_video(
         if written == 0 {
             save_cloud(opts, &frame, &r.depth, &mut extras)?;
         }
+        near = closer(near, frame_nearest(&r, opts));
         if let (Some(log), Some(scan)) = (log.as_mut(), &r.scan) {
             log.write(written, scan)?;
         }
@@ -205,6 +227,7 @@ pub fn run_video(
         output,
         frames: written,
         extras,
+        nearest: near,
     })
 }
 
