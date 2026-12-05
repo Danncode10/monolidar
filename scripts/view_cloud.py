@@ -31,7 +31,17 @@ def read_ply(path: Path) -> tuple[np.ndarray, np.ndarray]:
     return data[:, :3], data[:, 3:6] / 255.0
 
 
+def drop_outliers(xyz: np.ndarray, rgb: np.ndarray, pct: float = 2.0):
+    """Keeps points inside the pct..100-pct percentile box, so stray far points don't
+    shrink the scene to a dot."""
+    lo = np.percentile(xyz, pct, axis=0)
+    hi = np.percentile(xyz, 100 - pct, axis=0)
+    keep = np.all((xyz >= lo) & (xyz <= hi), axis=1)
+    return xyz[keep], rgb[keep]
+
+
 def render(xyz: np.ndarray, rgb: np.ndarray, out: Path, max_points: int) -> None:
+    xyz, rgb = drop_outliers(xyz, rgb)
     if len(xyz) > max_points:
         keep = np.random.default_rng(0).choice(len(xyz), max_points, replace=False)
         xyz, rgb = xyz[keep], rgb[keep]
@@ -40,7 +50,7 @@ def render(xyz: np.ndarray, rgb: np.ndarray, out: Path, max_points: int) -> None
     for i, (name, elev, azim) in enumerate(views, start=1):
         ax = fig.add_subplot(1, 3, i, projection="3d", facecolor="#0b0b10")
         # Plot as (x, z, y) so "forward" is depth into the scene and up is up.
-        ax.scatter(xyz[:, 0], xyz[:, 2], xyz[:, 1], c=rgb, s=0.6, linewidths=0)
+        ax.scatter(xyz[:, 0], xyz[:, 2], xyz[:, 1], c=rgb, s=1.2, linewidths=0)
         ax.view_init(elev=elev, azim=azim)
         ax.set_title(name, color="white")
         ax.set_axis_off()
