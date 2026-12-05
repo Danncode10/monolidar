@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod bev;
+pub mod calib;
 pub mod camera;
 pub mod cli;
 pub mod cloud;
