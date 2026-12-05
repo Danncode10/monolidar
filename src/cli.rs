@@ -30,10 +30,10 @@ OPTIONS:
 
 VIRTUAL LIDAR:
         --no-lidar          Only output depth (no scan, profile or bird's-eye view)
-        --scan-row <F>      Scan height as a fraction of the image, 0..1 (default: 0.62)
+        --scan-row <F>      Scan height as a fraction of the image, 0..1 (default: 0.74)
         --beams <N>         Beams per sweep (default: 181)
         --fov <DEG>         Camera horizontal field of view (default: 80)
-        --max-range <U>     Far limit in relative units (default: 20)
+        --max-range <U>     Far limit in relative units (default: 12)
 
     -h, --help              Show this help
 ";

@@ -11,6 +11,7 @@ pub mod draw;
 pub mod error;
 pub mod estimator;
 pub mod frame;
+pub mod ground;
 pub mod imageio;
 pub mod lidar;
 pub mod model;

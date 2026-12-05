@@ -28,10 +28,10 @@ pub struct ScanConfig {
 impl Default for ScanConfig {
     fn default() -> Self {
         Self {
-            row: 0.62,
+            row: 0.74,
             band: 9,
             beams: 181,
-            max_range: 20.0,
+            max_range: 12.0,
         }
     }
 }
