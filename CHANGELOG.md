@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Phone videos recorded in portrait are read upright (the rotation tag is respected).
+- `--width` shrinks large frames before processing.
+- Demo media now comes from our own phone clip.
+
 ## 0.1.0 (2026-12-05)
 
 First release.
