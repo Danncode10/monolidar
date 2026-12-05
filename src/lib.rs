@@ -4,6 +4,7 @@ pub mod app;
 pub mod bev;
 pub mod camera;
 pub mod cli;
+pub mod cloud;
 pub mod colormap;
 pub mod compose;
 pub mod depth;
