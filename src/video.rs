@@ -25,17 +25,40 @@ pub fn parse_rate(text: &str) -> Option<f64> {
     (rate.is_finite() && rate > 0.0).then_some(rate)
 }
 
-/// Parses ffprobe's `width,height,rate` CSV line.
-pub fn parse_probe(line: &str) -> Result<VideoInfo> {
-    let bad = || Error::Video(format!("could not read video size from ffprobe: `{line}`"));
-    let mut parts = line.trim().split(',');
-    let width = parts.next().and_then(|v| v.parse().ok()).ok_or_else(bad)?;
-    let height = parts.next().and_then(|v| v.parse().ok()).ok_or_else(bad)?;
-    let fps = parts.next().and_then(parse_rate).unwrap_or(30.0);
+/// Parses ffprobe's `key=value` lines (width, height, r_frame_rate, rotation).
+/// Phones store portrait video sideways with a rotation tag; ffmpeg turns it upright when
+/// decoding, so a quarter turn swaps width and height here too.
+pub fn parse_probe(text: &str) -> Result<VideoInfo> {
+    let bad = || {
+        Error::Video(format!(
+            "could not read video size from ffprobe: `{}`",
+            text.trim()
+        ))
+    };
+    let (mut width, mut height, mut fps, mut rotation) = (0usize, 0usize, None, 0i64);
+    for line in text.lines() {
+        let Some((key, value)) = line.trim().split_once('=') else {
+            continue;
+        };
+        match key {
+            "width" => width = value.parse().unwrap_or(0),
+            "height" => height = value.parse().unwrap_or(0),
+            "r_frame_rate" => fps = parse_rate(value),
+            "rotation" => rotation = value.parse::<f64>().map_or(0, |r| r.round() as i64),
+            _ => {}
+        }
+    }
     if width == 0 || height == 0 {
         return Err(bad());
     }
-    Ok(VideoInfo { width, height, fps })
+    if rotation.rem_euclid(180) == 90 {
+        std::mem::swap(&mut width, &mut height);
+    }
+    Ok(VideoInfo {
+        width,
+        height,
+        fps: fps.unwrap_or(30.0),
+    })
 }
 
 /// Asks ffprobe for the first video stream's size and frame rate.
@@ -47,9 +70,9 @@ pub fn probe(path: &Path) -> Result<VideoInfo> {
             "-select_streams",
             "v:0",
             "-show_entries",
-            "stream=width,height,r_frame_rate",
+            "stream=width,height,r_frame_rate:stream_side_data=rotation",
             "-of",
-            "csv=p=0",
+            "default=nw=1",
         ])
         .arg(path)
         .output()
@@ -222,22 +245,31 @@ mod tests {
     }
 
     #[test]
-    fn probe_line_parses() {
-        let info = parse_probe("720,1280,30/1\n").unwrap();
+    fn probe_output_parses() {
+        let info = parse_probe("width=720\nheight=1280\nr_frame_rate=30/1\n").unwrap();
         assert_eq!((info.width, info.height), (720, 1280));
         assert_eq!(info.fps, 30.0);
     }
 
     #[test]
-    fn bad_probe_lines_fail() {
+    fn iphone_portrait_rotation_swaps_the_size() {
+        let text = "width=1920\nheight=1080\nr_frame_rate=30000/1001\nrotation=-90\n";
+        let info = parse_probe(text).unwrap();
+        assert_eq!((info.width, info.height), (1080, 1920));
+        let upside_down = parse_probe("width=1920\nheight=1080\nrotation=180\n").unwrap();
+        assert_eq!((upside_down.width, upside_down.height), (1920, 1080));
+    }
+
+    #[test]
+    fn bad_probe_output_fails() {
         assert!(parse_probe("").is_err());
-        assert!(parse_probe("0,10,30/1").is_err());
-        assert!(parse_probe("x,y").is_err());
+        assert!(parse_probe("width=0\nheight=10").is_err());
+        assert!(parse_probe("width=x\nheight=y").is_err());
     }
 
     #[test]
     fn missing_rate_defaults_to_30() {
-        assert_eq!(parse_probe("10,10").unwrap().fps, 30.0);
+        assert_eq!(parse_probe("width=10\nheight=10").unwrap().fps, 30.0);
     }
 
     #[test]
