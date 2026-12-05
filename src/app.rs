@@ -40,12 +40,21 @@ pub fn default_output(input: &Path, ext: &str) -> PathBuf {
 }
 
 /// Depth for one still image, painted with the chosen palette.
-/// Applies `--crop` if given.
+/// Applies `--crop`, then `--width` (shrinking only, never enlarging).
 pub fn prepare_input(frame: Frame, opts: &Options) -> Result<Frame> {
-    match opts.crop {
-        Some(r) => crop(&frame, r),
-        None => Ok(frame),
-    }
+    let frame = match opts.crop {
+        Some(r) => crop(&frame, r)?,
+        None => frame,
+    };
+    Ok(match opts.width {
+        Some(w) if w < frame.width => {
+            let h = ((frame.height * w) as f32 / frame.width as f32)
+                .round()
+                .max(1.0) as usize;
+            crate::resize::resize_frame(&frame, w, h)
+        }
+        _ => frame,
+    })
 }
 
 pub fn run_image(source: &mut dyn DepthSource, opts: &Options) -> Result<Report> {
@@ -280,6 +289,7 @@ mod tests {
             palette: Palette::Gray,
             threads: 0,
             crop: None,
+            width: None,
             max_frames: None,
             every: 1,
             smooth: 1.0,
@@ -359,6 +369,7 @@ mod tests {
             palette: Palette::Inferno,
             threads: 0,
             crop: None,
+            width: None,
             max_frames: Some(3),
             every: 2,
             smooth: 0.2,
@@ -388,6 +399,7 @@ mod tests {
             palette: Palette::Inferno,
             threads: 0,
             crop: None,
+            width: None,
             max_frames: None,
             every: 1,
             smooth: 1.0,
@@ -415,6 +427,7 @@ mod tests {
             palette: Palette::Gray,
             threads: 0,
             crop: crate::compose::Rect::parse("1,1,2,2"),
+            width: None,
             max_frames: None,
             every: 1,
             smooth: 1.0,
@@ -425,5 +438,31 @@ mod tests {
         };
         let f = prepare_input(Frame::new(4, 4), &opts).unwrap();
         assert_eq!((f.width, f.height), (2, 2));
+    }
+
+    #[test]
+    fn width_option_shrinks_but_never_enlarges() {
+        let mut opts = Options {
+            input: PathBuf::new(),
+            output: None,
+            model: PathBuf::new(),
+            size: 518,
+            palette: Palette::Gray,
+            threads: 0,
+            crop: None,
+            width: Some(540),
+            max_frames: None,
+            every: 1,
+            smooth: 1.0,
+            scan_csv: None,
+            cloud: None,
+            cloud_step: 2,
+            lidar: None,
+        };
+        let f = prepare_input(Frame::new(1080, 1920), &opts).unwrap();
+        assert_eq!((f.width, f.height), (540, 960));
+        opts.width = Some(2000);
+        let f = prepare_input(Frame::new(100, 50), &opts).unwrap();
+        assert_eq!((f.width, f.height), (100, 50));
     }
 }

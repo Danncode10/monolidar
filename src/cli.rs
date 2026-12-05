@@ -25,6 +25,7 @@ OPTIONS:
         --palette <NAME>    inferno | gray (default: inferno)
         --threads <N>       ONNX Runtime threads, 0 = auto (default: 0)
         --crop <X,Y,W,H>    Only use this part of the input (e.g. to cut away borders)
+        --width <N>         Shrink frames to this width first, keeping the aspect ratio
         --max-frames <N>    Video: stop after N output frames (default: all)
         --every <N>         Video: use every Nth frame (default: 1)
         --smooth <A>        Video: depth range smoothing, 1 = off, 0.05 = heavy (default: 0.2)
@@ -52,6 +53,7 @@ pub struct Options {
     pub palette: Palette,
     pub threads: usize,
     pub crop: Option<Rect>,
+    pub width: Option<usize>,
     pub max_frames: Option<usize>,
     pub every: usize,
     pub smooth: f32,
@@ -124,6 +126,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command> {
         palette: Palette::Inferno,
         threads: 0,
         crop: None,
+        width: None,
         max_frames: None,
         every: 1,
         smooth: 0.2,
@@ -142,6 +145,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command> {
             "--size" => opts.size = number(&value(&mut args, &arg)?, &arg)?,
             "--palette" => opts.palette = palette(&value(&mut args, &arg)?)?,
             "--threads" => opts.threads = number(&value(&mut args, &arg)?, &arg)?,
+            "--width" => {
+                let w = number(&value(&mut args, &arg)?, &arg)?;
+                if w < 16 {
+                    return Err(Error::Usage("--width must be at least 16".into()));
+                }
+                opts.width = Some(w);
+            }
             "--max-frames" => opts.max_frames = Some(number(&value(&mut args, &arg)?, &arg)?),
             "--every" => opts.every = number(&value(&mut args, &arg)?, &arg)?.max(1),
             "--smooth" => opts.smooth = fraction(&value(&mut args, &arg)?, &arg, 0.01, 1.0)?,
@@ -254,6 +264,12 @@ mod tests {
         assert_eq!(o.every, 1);
         assert_eq!(opts(&["a.mp4", "--smooth", "0.5"]).smooth, 0.5);
         assert!(matches!(run(&["a", "--smooth", "0"]), Err(Error::Usage(_))));
+    }
+
+    #[test]
+    fn width_is_parsed_and_checked() {
+        assert_eq!(opts(&["a.mov", "--width", "540"]).width, Some(540));
+        assert!(matches!(run(&["a", "--width", "4"]), Err(Error::Usage(_))));
     }
 
     #[test]
