@@ -1,10 +1,11 @@
 //! Video in and out through the `ffmpeg` / `ffprobe` command-line tools, streaming raw RGB
 //! frames over pipes. No native bindings, so any ffmpeg build on PATH works.
 
+use std::io::{ErrorKind, Read};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, ChildStdout, Command, Stdio};
 
-use crate::{Error, Result};
+use crate::{Error, Frame, Result};
 
 /// Basic facts about a video stream.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -61,6 +62,60 @@ pub fn probe(path: &Path) -> Result<VideoInfo> {
         )));
     }
     parse_probe(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Streams decoded RGB frames out of a video file.
+#[derive(Debug)]
+pub struct Reader {
+    child: Child,
+    stdout: ChildStdout,
+    pub info: VideoInfo,
+    buf: Vec<u8>,
+}
+
+impl Reader {
+    /// Starts ffmpeg decoding `path` to raw RGB24.
+    pub fn open(path: &Path) -> Result<Self> {
+        let info = probe(path)?;
+        let mut child = Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(path)
+            .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|e| Error::Video(format!("ffmpeg not found ({e}). Install ffmpeg")))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| Error::Video("ffmpeg gave no output pipe".into()))?;
+        Ok(Self {
+            child,
+            stdout,
+            buf: vec![0; info.width * info.height * 3],
+            info,
+        })
+    }
+
+    /// The next frame, or `None` at the end of the video.
+    pub fn next_frame(&mut self) -> Result<Option<Frame>> {
+        match self.stdout.read_exact(&mut self.buf) {
+            Ok(()) => {
+                Frame::from_raw(self.info.width, self.info.height, self.buf.clone()).map(Some)
+            }
+            Err(e) if e.kind() == ErrorKind::UnexpectedEof => Ok(None),
+            Err(e) => Err(Error::Video(format!("reading frames failed: {e}"))),
+        }
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        // Stop decoding if we quit early (e.g. --max-frames); ignore errors on the way out.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 #[cfg(test)]
