@@ -10,6 +10,7 @@ pub mod error;
 pub mod estimator;
 pub mod frame;
 pub mod imageio;
+pub mod lidar;
 pub mod model;
 pub mod preprocess;
 pub mod resize;
