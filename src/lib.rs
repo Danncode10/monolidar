@@ -3,6 +3,7 @@
 pub mod app;
 pub mod cli;
 pub mod colormap;
+pub mod compose;
 pub mod depth;
 pub mod error;
 pub mod estimator;
