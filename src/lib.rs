@@ -6,6 +6,7 @@ pub mod cli;
 pub mod colormap;
 pub mod compose;
 pub mod depth;
+pub mod draw;
 pub mod error;
 pub mod estimator;
 pub mod frame;
